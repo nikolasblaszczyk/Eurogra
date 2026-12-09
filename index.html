@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <meta name="theme-color" content="#0b1416">
 <title>EuroGra 3D 3.2.2 — Statystyki</title>
-<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+
 <style>
 :root {
   --gold: #e9c66b;
@@ -3669,8 +3669,7 @@ img.pawn-gl-canvas { pointer-events:none; user-select:none; -webkit-user-drag:no
     <button class="main-menu-card primary" type="button" data-menu-page="play"><span class="main-menu-icon" aria-hidden="true">▶</span><span><strong>PRZEJDŹ DO GRY</strong><small>Wybór gry, graczy i opcji rozgrywki</small><small id="mainActiveHint" class="hidden">Masz aktywną partię</small></span><i aria-hidden="true">›</i></button>
     <button class="main-menu-card" type="button" data-menu-page="settings"><span class="main-menu-icon" aria-hidden="true">⚙</span><span><strong>USTAWIENIA</strong><small>Grafika, dźwięk i wibracje</small></span><i aria-hidden="true">›</i></button>
     <button class="main-menu-card" type="button" data-menu-page="stats"><span class="main-menu-icon" aria-hidden="true">▥</span><span><strong>STATYSTYKI Z GIER</strong><small>Wyniki i historia rozgrywek</small></span><i aria-hidden="true">›</i></button>
-    <button class="main-menu-card exit" type="button" data-menu-page="exit"><span class="main-menu-icon" aria-hidden="true">⏻</span><span><strong>WYJDŹ</strong><small>Zakończ korzystanie z gry</small></span><i aria-hidden="true">›</i></button>
-    <div class="main-version">EUROGRA 3D · 3.2.7</div>
+    <div class="main-version">EUROGRA 3D · 3.2.8</div>
   </div>
   <div id="mainPlay" class="setupbox hidden main-subpage">
     <button class="main-back" type="button" data-menu-home>← MENU GŁÓWNE</button>
@@ -3759,14 +3758,14 @@ img.pawn-gl-canvas { pointer-events:none; user-select:none; -webkit-user-drag:no
       </div>
       <div class="online-lobby-roster" id="onlineLobbyRoster">
         <div class="online-lobby-header">
-          <span>🌐 POCZEKALNIA POKOJU (P2P WebRTC + Karty)</span>
+          <span>🌐 POCZEKALNIA POKOJU · WEBRTC</span>
           <span id="onlinePeerCount">1 / 2 połączonych</span>
         </div>
         <div class="online-seat-list" id="onlineSeatList"></div>
       </div>
       <div class="online-status-bar">
         <span class="net-dot" id="netDot"></span>
-        <span id="onlineStatusText">Kliknij „Połącz pokój” lub wyślij link znajomemu, aby dołączył przed startem.</span>
+        <span id="onlineStatusText">Wybierz gospodarza lub gracza, wpisz kod i kliknij „Połącz pokój”.</span>
         <button type="button" class="btn-mini" id="copyInviteBtn">Kopiuj link</button>
       </div>
     </div>
@@ -3803,13 +3802,6 @@ img.pawn-gl-canvas { pointer-events:none; user-select:none; -webkit-user-drag:no
     <button class="main-back" type="button" data-menu-home>← MENU GŁÓWNE</button>
     <div class="main-section-title">STATYSTYKI Z GIER</div>
     <div id="mainStatsContent"></div>
-  </div>
-  <div id="mainExit" class="setupbox hidden main-subpage">
-    <button class="main-back" type="button" data-menu-home>← MENU GŁÓWNE</button>
-    <div class="main-section-title">WYJŚCIE Z GRY</div>
-    <p id="mainExitWarning" class="main-note"></p>
-    <button id="mainExitConfirm" type="button">WYJDŹ</button>
-    <p id="mainExitStatus" role="status" class="main-note"></p>
   </div>
 </section>
 
@@ -6560,11 +6552,20 @@ requestAnimationFrame(mainRenderLoop);
 /* =========================================================================
    LOGIKA ROZGRYWKI I PRZECIWNIKA KOMPUTEROWEGO (AI)
    ========================================================================= */
+let peerLibraryPromise=null;
+function loadOnlineLibrary(){
+  if(typeof window.Peer==='function')return Promise.resolve();
+  if(peerLibraryPromise)return peerLibraryPromise;
+  const urls=['https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js','https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js'];
+  const task=(async()=>{for(const url of urls){
+    try{await new Promise((resolve,reject)=>{const el=document.createElement('script');let done=false;const finish=ok=>{if(done)return;done=true;clearTimeout(timer);el.onload=el.onerror=null;if(ok&&typeof window.Peer==='function')resolve();else{el.remove();reject(new Error('PeerJS CDN'));}};const timer=setTimeout(()=>finish(false),8000);el.src=url;el.async=true;el.onload=()=>finish(true);el.onerror=()=>finish(false);document.head.appendChild(el);});return;}catch(e){}
+  }throw new Error('Nie można pobrać PeerJS z obu CDN.');})();
+  peerLibraryPromise=task;task.catch(()=>{if(peerLibraryPromise===task)peerLibraryPromise=null;});return task;
+}
 const OnlineSync = (() => {
   let enabled = false;
   let role = 'host';
   let roomCode = '';
-  let bc = null;
   let peer = null;
   let hostConn = null;
   const guestConns = new Map();
@@ -6579,18 +6580,15 @@ const OnlineSync = (() => {
   const seenMsgIds = new Set();
   const MAX_RECONNECT_DELAY = 12000;
 
-  const PEER_ICE = {
-    config: {
-      iceServers: [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' },
-        { urls: 'stun:stun2.l.google.com:19302' },
-        { urls: 'stun:global.stun.twilio.com:3478' }
-      ],
-      sdpSemantics: 'unified-plan'
-    },
-    debug: 1
-  };
+  let generation=0, attemptTimer=null, accepted=false;
+  const PEER_ICE = {host:'0.peerjs.com',port:443,path:'/',secure:true,debug:1,
+    config:{iceServers:[
+      {urls:['stun:stun.l.google.com:19302','stun:stun1.l.google.com:19302']},
+      {urls:['turn:eu-0.turn.peerjs.com:3478','turn:us-0.turn.peerjs.com:3478'],username:'peerjs',credential:'peerjsp'}
+    ],sdpSemantics:'unified-plan'}};
+  function roomPeerId(){return 'eurogra3d-gh-room-'+roomCode;}
+  function clearAttempt(){clearTimeout(attemptTimer);attemptTimer=null;}
+  function current(g,p){return enabled&&generation===g&&peer===p;}
 
   function sanitizeCode(raw) {
     return String(raw || '').toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 10);
@@ -6663,7 +6661,7 @@ const OnlineSync = (() => {
       }
     }
     // Host forwards each guest action once to the other guests.
-    if (role === 'host' && guestConns.size > 0) {
+    if (role === 'host' && guestConns.size > 0 && msg.type.startsWith('remote_')) {
       guestConns.forEach((conn, pid) => {
         if (conn && conn.open && pid !== msg._fromPeerId) {
           try { conn.send(msg); } catch (_) {}
@@ -6685,9 +6683,6 @@ const OnlineSync = (() => {
       ts: Date.now(),
       version: 2
     };
-    if (bc) {
-      try { bc.postMessage(envelope); } catch (_) {}
-    }
     if (role === 'host') {
       guestConns.forEach(conn => {
         if (conn && conn.open) {
@@ -6727,7 +6722,9 @@ const OnlineSync = (() => {
       }
     }
     if (slotIndex < 0 || slotIndex >= maxSeats) return -1;
-    const chosenColor = pawnColor || existing?.color || draftPlayers[slotIndex]?.color || PAWN_COLORS[slotIndex % PAWN_COLORS.length].hex;
+    const usedColors=new Set([...lobbyPeers.values()].filter(v=>v.clientId!==clientId).map(v=>v.color));
+    const preferred=pawnColor||existing?.color||draftPlayers[slotIndex]?.color;
+    const chosenColor=PAWN_COLORS.some(c=>c.hex===preferred)&&!usedColors.has(preferred)?preferred:(PAWN_COLORS.find(c=>!usedColors.has(c.hex))?.hex||PAWN_COLORS[slotIndex%PAWN_COLORS.length].hex);
     const chosenPawn = normalizePawnType(pawnType ?? existing?.pawn ?? draftPlayers[slotIndex]?.pawn);
     if (draftPlayers[slotIndex]) {draftPlayers[slotIndex].color = chosenColor;draftPlayers[slotIndex].pawn=chosenPawn;}
     lobbyPeers.set(clientId, {
@@ -6744,214 +6741,86 @@ const OnlineSync = (() => {
     return slotIndex;
   }
 
-  function scheduleGuestReconnect() {
-    if (!enabled || role !== 'guest' || reconnectTimer) return;
-    reconnectAttempts++;
-    const delay = Math.min(1000 * Math.pow(1.7, reconnectAttempts - 1), MAX_RECONNECT_DELAY);
-    setStatus(`Połączenie przerwane. Ponawianie za ${Math.ceil(delay / 1000)} s...`, 'wait');
-    reconnectTimer = setTimeout(() => {
-      reconnectTimer = null;
-      if (!enabled || role !== 'guest' || !peer || peer.destroyed) return;
-      try {
-        if (peer.disconnected) peer.reconnect();
-        const conn = peer.connect('eurogra3d-gh-room-' + roomCode, { reliable: true });
-        hostConn = conn;
-        bindDataConn(conn);
-        conn.on('open', () => {
-          reconnectAttempts = 0;
-          connected = true;
-          lastHostMessage = Date.now();
-          setStatus(`Ponownie połączono z pokojem ${roomCode}.`, 'ok');
-          send('hello', { role: 'guest', playerName: getMyDisplayName(), color: draftPlayers[Math.max(1, myOnlineSlot || 1)]?.color || null, pawn: onlinePawnChoice });
-        });
-        conn.on('error', () => {
-          connected = false;
-          scheduleGuestReconnect();
-        });
-      } catch (_) {
-        scheduleGuestReconnect();
-      }
-    }, delay);
-  }
-
-  function bindDataConn(conn) {
-    conn.on('data', data => {
-      if (data && typeof data === 'object') {
-        data._fromPeerId = conn.peer;
-        emit(data);
-      }
-    });
-    conn.on('close', () => {
-      if (!enabled) return;
-      if (role === 'host') {
-        guestConns.delete(conn.peer);
-        for (const [cid, info] of lobbyPeers.entries()) {
-          if (info.peerId === conn.peer && cid !== myClientId) lobbyPeers.delete(cid);
-        }
-        renderLobbyRoster();
-        broadcastLobbyRoster();
-        setStatus(`Gracz rozłączył się z pokoju ${roomCode}.`, 'wait');
-      } else {
-        connected = false;
-        scheduleGuestReconnect();
-      }
-    });
-    conn.on('error', () => {
-      if (!enabled) return;
-      if (role === 'guest') {
-        connected = false;
-        scheduleGuestReconnect();
-      } else {
-        setStatus(`Problem z połączeniem gracza w pokoju ${roomCode}.`, 'wait');
-      }
-    });
-  }
-
-  function connect(code, chosenRole, cb) {
-    disconnect();
-    enabled = true;
-    roomCode = sanitizeCode(code) || generateCode();
-    role = chosenRole === 'guest' ? 'guest' : 'host';
-    onMessageCb = cb;
-    connected = false;
-    reconnectAttempts = 0;
-    lastHostMessage = Date.now();
-    seenMsgIds.clear();
+  function replaceRoster(roster){
+    if(role!=='guest')return;
     lobbyPeers.clear();
-    registerLobbyPeer(myClientId, getMyDisplayName(), role, null, role === 'host' ? 0 : null, null, onlinePawnChoice);
-
-    if ('BroadcastChannel' in window) {
-      try {
-        bc = new BroadcastChannel('eurogra3d_room_' + roomCode);
-        bc.onmessage = ev => emit(ev.data);
-      } catch (_) { bc = null; }
-    }
-
-    if (typeof window.Peer !== 'function') {
-      enabled = false;
-      setStatus('Nie załadowano PeerJS. Odśwież stronę i sprawdź połączenie z internetem.', 'err');
-      return roomCode;
-    }
-
-    const hostPeerId = 'eurogra3d-gh-room-' + roomCode;
-    setStatus(role === 'host' ? `Tworzenie pokoju ${roomCode}...` : `Łączenie z pokojem ${roomCode}...`, 'wait');
-
-    try {
-      peer = role === 'host'
-        ? new window.Peer(hostPeerId, PEER_ICE)
-        : new window.Peer(undefined, PEER_ICE);
-    } catch (err) {
-      enabled = false;
-      setStatus(`Nie udało się uruchomić sieci: ${err?.message || err}`, 'err');
-      return roomCode;
-    }
-
-    peer.on('open', id => {
-      if (!enabled) return;
-      const me = lobbyPeers.get(myClientId);
-      if (me) me.peerId = id;
-      if (role === 'host') {
-        connected = true;
-        setStatus(`Pokój ${roomCode} jest otwarty. Wyślij zaproszenie znajomym.`, 'ok');
-        broadcastLobbyRoster();
-      } else {
-        setStatus(`Wyszukiwanie pokoju ${roomCode}...`, 'wait');
-        const conn = peer.connect(hostPeerId, { reliable: true });
-        hostConn = conn;
-        bindDataConn(conn);
-        conn.on('open', () => {
-          connected = true;
-          reconnectAttempts = 0;
-          lastHostMessage = Date.now();
-          setStatus(`Połączono z pokojem ${roomCode}. Oczekiwanie na gospodarza.`, 'ok');
-          send('hello', { role: 'guest', playerName: getMyDisplayName(), color: draftPlayers[Math.max(1, myOnlineSlot || 1)]?.color || null, pawn: onlinePawnChoice });
-        });
-        conn.on('error', () => {
-          connected = false;
-          scheduleGuestReconnect();
-        });
-      }
+    for(const entry of roster){if(entry&&typeof entry.clientId==='string'&&Number.isInteger(entry.slotIndex)&&entry.slotIndex>=0&&entry.slotIndex<4){lobbyPeers.set(entry.clientId,entry);if(draftPlayers[entry.slotIndex]){draftPlayers[entry.slotIndex].color=entry.color||draftPlayers[entry.slotIndex].color;draftPlayers[entry.slotIndex].pawn=normalizePawnType(entry.pawn);}}}
+    renderLobbyRoster();
+  }
+  function scheduleReconnect(reason){
+    if(!enabled||reconnectTimer)return;
+    connected=false;accepted=false;clearAttempt();
+    const old=hostConn;hostConn=null;if(old)try{old.close();}catch(e){}
+    const g=generation;const delay=Math.min(1000*Math.pow(1.7,reconnectAttempts++),MAX_RECONNECT_DELAY);
+    setStatus(`${reason} Ponowna próba za ${Math.ceil(delay/1000)} s.`, 'wait');
+    reconnectTimer=setTimeout(()=>{reconnectTimer=null;if(!enabled||g!==generation)return;
+      if(!peer||peer.destroyed){boot(g);return;}
+      if(peer.disconnected){try{peer.reconnect();watchAttempt(g,peer);}catch(e){boot(g);}return;}
+      if(!peer.open){boot(g);return;}
+      if(role==='guest')joinHost(g,peer);else{connected=true;setStatus(`Pokój ${roomCode} jest otwarty.`, 'ok');}
+    },delay);
+  }
+  function watchAttempt(g,p){clearAttempt();attemptTimer=setTimeout(()=>{if(!current(g,p))return;scheduleReconnect('Przekroczono czas połączenia.');},18000);}
+  function bindDataConn(conn,g,p){
+    const valid=()=>current(g,p)&&(role==='host'?guestConns.get(conn.peer)===conn:hostConn===conn);
+    conn.on('data',data=>{if(!valid()||!data||typeof data!=='object')return;
+      // Host only accepts gameplay from a registered guest; identity comes from the channel.
+      if(role==='host'&&data.type!=='hello'&&data.type!=='ping'&&!Array.from(lobbyPeers.values()).some(v=>v.peerId===conn.peer&&v.clientId===data.sender))return;
+      if(role==='guest'&&data.type==='seat_assigned'&&data.payload?.targetClientId===myClientId){accepted=true;connected=true;reconnectAttempts=0;clearAttempt();}
+      data._fromPeerId=conn.peer;emit(data);
     });
-
-    peer.on('connection', conn => {
-      if (role !== 'host' || !enabled) {
-        try { conn.close(); } catch (_) {}
-        return;
-      }
-      guestConns.set(conn.peer, conn);
-      bindDataConn(conn);
-      conn.on('open', () => {
-        setStatus(`Nowy gracz łączy się z pokojem ${roomCode}.`, 'ok');
-        broadcastLobbyRoster();
-        if (players.length > 0 && !$('game').classList.contains('hidden')) {
-          send('state_sync', { snapshot: serializeGameState() });
-        }
+    const lost=()=>{if(!valid())return;if(role==='guest'){scheduleReconnect('Utracono połączenie z gospodarzem.');return;}
+      guestConns.delete(conn.peer);for(const [cid,info] of lobbyPeers.entries())if(info.peerId===conn.peer&&cid!==myClientId)lobbyPeers.delete(cid);
+      broadcastLobbyRoster();setStatus(`Gracz rozłączył się z pokoju ${roomCode}.`,'wait');};
+    conn.on('close',lost);conn.on('error',lost);
+  }
+  function joinHost(g,p){
+    if(!current(g,p))return;
+    const old=hostConn;hostConn=null;if(old)try{old.close();}catch(e){}
+    accepted=false;connected=false;setStatus(`Łączenie z gospodarzem ${roomCode}…`,'wait');watchAttempt(g,p);
+    try{const c=p.connect(roomPeerId(),{reliable:true,serialization:'json'});if(!c)throw new Error('Brak kanału');hostConn=c;bindDataConn(c,g,p);
+      c.on('open',()=>{if(!current(g,p)||hostConn!==c)return;lastHostMessage=Date.now();setStatus('Kanał otwarty. Oczekiwanie na przydział miejsca…','wait');send('hello',{role:'guest',playerName:getMyDisplayName(),color:draftPlayers[Math.max(1,myOnlineSlot||1)]?.color||null,pawn:onlinePawnChoice});});
+    }catch(e){scheduleReconnect('Nie udało się otworzyć kanału WebRTC.');}
+  }
+  function boot(g){
+    if(!enabled||generation!==g)return;
+    const previous=peer;peer=null;if(previous)try{previous.destroy();}catch(e){}
+    try{
+      const p=role==='host'?new window.Peer(roomPeerId(),PEER_ICE):new window.Peer(PEER_ICE);peer=p;watchAttempt(g,p);
+      p.on('open',id=>{if(!current(g,p))return;clearAttempt();clearTimeout(reconnectTimer);reconnectTimer=null;
+        if(role==='host'){connected=true;reconnectAttempts=0;const me=lobbyPeers.get(myClientId);if(me)me.peerId=id;setStatus(`Pokój ${roomCode} otwarty. Wyślij link znajomym.`, 'ok');broadcastLobbyRoster();}
+        else joinHost(g,p);
       });
-    });
-
-    peer.on('disconnected', () => {
-      if (!enabled) return;
-      if (role === 'host') {
-        setStatus('Utracono połączenie z serwerem sygnalizacyjnym. Próba przywrócenia...', 'wait');
-        try { peer.reconnect(); } catch (_) {}
-      } else {
-        connected = false;
-        scheduleGuestReconnect();
-      }
-    });
-
-    peer.on('error', err => {
-      if (!enabled) return;
-      const type = err?.type || '';
-      if (type === 'unavailable-id' && role === 'host') {
-        connected = false;
-        setStatus(`Kod ${roomCode} jest już zajęty. Wybierz inny kod albo dołącz jako gracz.`, 'err');
-      } else if (type === 'peer-unavailable' && role === 'guest') {
-        connected = false;
-        setStatus(`Nie znaleziono pokoju ${roomCode}. Sprawdź kod i czy gospodarz ma otwartą grę.`, 'err');
-        scheduleGuestReconnect();
-      } else if (type === 'network' || type === 'server-error' || type === 'socket-error') {
-        setStatus('Problem z serwerem połączeń. Automatyczna próba ponowienia...', 'wait');
-        if (role === 'guest') scheduleGuestReconnect();
-        else { try { peer.reconnect(); } catch (_) {} }
-      } else {
-        setStatus(`Błąd połączenia (${type || 'P2P'}).`, 'err');
-      }
-    });
-
-    heartbeatTimer = setInterval(() => {
-      if (!enabled) return;
-      if (role === 'host') {
-        broadcastLobbyRoster();
-      } else {
-        if (hostConn && hostConn.open) send('ping', { ts: Date.now() });
-        if (Date.now() - lastHostMessage > 14000) {
-          connected = false;
-          try { hostConn?.close(); } catch (_) {}
-          scheduleGuestReconnect();
-        }
-      }
-    }, 3500);
+      p.on('connection',conn=>{if(!current(g,p)||role!=='host'){try{conn.close();}catch(e){}return;}
+        const old=guestConns.get(conn.peer);guestConns.set(conn.peer,conn);if(old&&old!==conn)try{old.close();}catch(e){}bindDataConn(conn,g,p);
+        conn.on('open',()=>{if(current(g,p)&&guestConns.get(conn.peer)===conn)setStatus('Nowy kanał otwarty. Oczekiwanie na dane gracza…','wait');});
+      });
+      p.on('disconnected',()=>{if(!current(g,p))return;if(role==='guest'&&hostConn?.open&&accepted){try{p.reconnect();}catch(e){}return;}scheduleReconnect('Rozłączono z serwerem sygnalizacji.');});
+      p.on('error',err=>{if(!current(g,p))return;const type=err?.type||'P2P';
+        if(type==='unavailable-id'&&role==='host'){clearAttempt();clearTimeout(reconnectTimer);reconnectTimer=null;connected=false;setStatus(`Kod ${roomCode} jest zajęty. Utwórz nowy kod.`, 'err');return;}
+        if(role==='guest'&&type==='peer-unavailable')scheduleReconnect(`Nie znaleziono gospodarza pokoju ${roomCode}.`);
+        else if(role==='host'&&connected&&type==='peer-unavailable')return;
+        else scheduleReconnect(`Błąd połączenia (${type}).`);
+      });
+    }catch(e){scheduleReconnect('Nie można uruchomić PeerJS.');}
+  }
+  function connect(code,chosenRole,cb){
+    disconnect();enabled=true;const g=generation;roomCode=sanitizeCode(code)||generateCode();role=chosenRole==='guest'?'guest':'host';onMessageCb=cb;reconnectAttempts=0;lastHostMessage=Date.now();seenMsgIds.clear();myOnlineSlot=role==='host'?0:1;
+    if(role==='host')registerLobbyPeer(myClientId,getMyDisplayName(),'host',null,0,null,onlinePawnChoice);
+    renderLobbyRoster();setStatus('Wczytywanie silnika połączeń…','wait');
+    if(!window.isSecureContext||typeof RTCPeerConnection!=='function'){enabled=false;setStatus('Otwórz grę przez HTTPS (GitHub Pages) w przeglądarce obsługującej WebRTC.','err');return roomCode;}
+    loadOnlineLibrary().then(()=>{if(enabled&&generation===g)boot(g);}).catch(()=>{if(enabled&&generation===g){enabled=false;setStatus('Nie można pobrać PeerJS. Sprawdź internet i kliknij Połącz ponownie.','err');}});
+    heartbeatTimer=setInterval(()=>{if(!enabled||generation!==g)return;if(role==='host'){if(connected)broadcastLobbyRoster();}else if(hostConn?.open&&accepted){send('ping',{ts:Date.now()});if(Date.now()-lastHostMessage>45000)scheduleReconnect('Brak odpowiedzi gospodarza.');}},5000);
     return roomCode;
   }
-
-  function disconnect() {
-    enabled = false;
-    connected = false;
-    onMessageCb = null;
-    if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
-    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
-    if (bc) { try { bc.close(); } catch (_) {} bc = null; }
-    if (hostConn) { try { hostConn.close(); } catch (_) {} hostConn = null; }
-    guestConns.forEach(c => { try { c.close(); } catch (_) {} });
-    guestConns.clear();
-    if (peer) { try { peer.destroy(); } catch (_) {} peer = null; }
-    lobbyPeers.clear();
+  function disconnect(){
+    generation++;enabled=false;connected=false;accepted=false;onMessageCb=null;clearAttempt();clearInterval(heartbeatTimer);heartbeatTimer=null;clearTimeout(reconnectTimer);reconnectTimer=null;
+    const old=hostConn;hostConn=null;if(old)try{old.close();}catch(e){}const guests=[...guestConns.values()];guestConns.clear();for(const c of guests)try{c.close();}catch(e){}const p=peer;peer=null;if(p)try{p.destroy();}catch(e){}lobbyPeers.clear();
   }
 
   return {
     sanitizeCode, generateCode, getInviteUrl, setStatus, connect, disconnect, send,
-    registerLobbyPeer, renderLobbyRoster,
+    registerLobbyPeer, renderLobbyRoster, replaceRoster,
     getLobbyPeers: () => Array.from(lobbyPeers.values()),
     isEnabled: () => enabled,
     isConnected: () => connected,
@@ -7078,9 +6947,9 @@ function handleOnlineMessage(msg) {
       const assignedSlot = OnlineSync.registerLobbyPeer(
         msg.sender,
         msg.payload?.playerName || 'Gracz Online',
-        msg.payload?.role || 'guest',
+        'guest',
         msg._fromPeerId || null,
-        null,
+        activeMatchSession.euroActive?((players.find(p=>p.clientId===msg.sender)||{}).slotIndex??null):null,
         msg.payload?.color || null,
         msg.payload?.pawn || null
       );
@@ -7096,8 +6965,9 @@ function handleOnlineMessage(msg) {
         renderSetupPlayers();
       }
       OnlineSync.send('seat_assigned', { targetClientId: msg.sender, slotIndex: assignedSlot });
+      OnlineSync.setStatus(`Pokój ${OnlineSync.getRoomCode()} · ${OnlineSync.getLobbyPeers().length}/${$('count').value} graczy połączonych.`, 'ok');
 
-      if (players.length > 0 && !$('game').classList.contains('hidden')) {
+      if (activeMatchSession.euroActive && players.length > 0 && !$('game').classList.contains('hidden')) {
         if (players[assignedSlot]) {
           players[assignedSlot].isAI = false;
           players[assignedSlot].clientId = msg.sender;
@@ -7116,8 +6986,8 @@ function handleOnlineMessage(msg) {
       if (typeof msg.payload.maxSeats === 'number' && $('count')) {
         $('count').value = String(msg.payload.maxSeats);
       }
+      OnlineSync.replaceRoster(msg.payload.roster);
       msg.payload.roster.forEach(entry => {
-        OnlineSync.registerLobbyPeer(entry.clientId, entry.name, entry.role, entry.peerId || null, entry.slotIndex, entry.color || null, entry.pawn || null);
         if (entry.clientId === OnlineSync.getClientId() && typeof entry.slotIndex === 'number') {
           myOnlineSlot = entry.slotIndex;
         }
@@ -7148,7 +7018,9 @@ function handleOnlineMessage(msg) {
         buildBoard();
         snapCameraImmediately();
       }
-      applyRemoteSnapshot(msg.payload.snapshot);
+      activeMatchSession.euroActive=true;activeMatchSession.ckActive=false;godModeActive=false;
+      $('onlineHudBadge').classList.remove('hidden');$('copyRoomHudBtn').classList.remove('hidden');
+      refreshBoardSize();applyRemoteSnapshot(msg.payload.snapshot);
       say(isLocalHumanTurn() ? 'Twoja tura! Rzuć kostką.' : `Tura gracza ${players[turn]?.name || 'Online'}...`);
     }
   } else if (msg.type === 'remote_throw') {
@@ -7262,15 +7134,16 @@ async function revealEuroGame(state,onDone){
 async function start() {
   closeMarket();
   if(euroLoadingState)return;
-  if (gameMode === 'online' && OnlineSync.getRole() === 'guest') {
+  if (gameMode === 'online' && $('onlineRoleSelect').value === 'guest') {
     OnlineSync.setStatus('Czekasz na gospodarza. To gospodarz rozpoczyna rozgrywkę.', 'wait');
     say('Oczekiwanie na rozpoczęcie gry przez gospodarza...');
     return;
   }
-  if (gameMode === 'online' && OnlineSync.getRole() === 'host' && !OnlineSync.isConnected()) {
+  if (gameMode === 'online' && (!OnlineSync.isConnected()||OnlineSync.getRole()!=='host'||OnlineSync.getRoomCode()!==OnlineSync.sanitizeCode($('roomCodeInput').value))) {
     OnlineSync.setStatus('Poczekaj, aż pokój online zostanie poprawnie otwarty.', 'err');
     return;
   }
+  if(gameMode==='online'&&Array.from({length:+$('count').value},(_,i)=>i).some(i=>!OnlineSync.getLobbyPeers().some(p=>p.slotIndex===i))){OnlineSync.setStatus('Poczekaj, aż wszystkie miejsca w pokoju zostaną zajęte.','wait');return;}
   const load=showEuroLoading();
   try {
   // Dwie klatki pozwalają wyświetlić ekran przed kosztowną budową DOM.
@@ -8412,7 +8285,7 @@ function renderOnlineColorPicker() {
   row.innerHTML = '';
   const peers = OnlineSync.isEnabled() ? OnlineSync.getLobbyPeers() : [];
   const myId = OnlineSync.getClientId();
-  const mySeat = gameMode === 'online' && OnlineSync.getRole() === 'guest' ? Math.max(1, myOnlineSlot || 1) : 0;
+  const mySeat = gameMode === 'online' && $('onlineRoleSelect').value === 'guest' ? Math.max(1, myOnlineSlot || 1) : 0;
   const currentHex = draftPlayers[mySeat]?.color || PAWN_COLORS[mySeat % PAWN_COLORS.length].hex;
   const picker=$('onlinePawnPicker');
   if(picker) picker.replaceChildren(buildPawnSelector(onlinePawnChoice,currentHex,type=>{
@@ -8474,7 +8347,7 @@ function setGameModeUI(mode) {
 $('modeLocalBtn').onclick = () => setGameModeUI('local');
 $('modeOnlineBtn').onclick = () => {
   setGameModeUI('online');
-  connectCurrentOnlineLobby();
+  OnlineSync.setStatus('Wybierz rolę, wpisz kod pokoju i kliknij Połącz pokój.','wait');
 };
 $('genRoomBtn').onclick = () => {
   $('roomCodeInput').value = OnlineSync.generateCode();
@@ -8485,7 +8358,7 @@ if ($('connectLobbyBtn')) {
 }
 if ($('onlineRoleSelect')) {
   $('onlineRoleSelect').onchange = () => {
-    if (gameMode === 'online') connectCurrentOnlineLobby();
+    if (gameMode === 'online'){OnlineSync.disconnect();myOnlineSlot=$('onlineRoleSelect').value==='guest'?1:0;OnlineSync.renderLobbyRoster();renderOnlineColorPicker();OnlineSync.setStatus('Wpisz kod i kliknij Połącz pokój.','wait');}
   };
 }
 if ($('count')) {
@@ -8591,7 +8464,7 @@ async function copyInviteLinkFromCode() {
   const link = OnlineSync.getInviteUrl(code, countVal);
   const copied = await copyTextToClipboard(link);
   if (copied) {
-    OnlineSync.setStatus('Skopiowano link zaproszenia! Wyślij go drugiemu graczowi.', 'ok');
+    OnlineSync.setStatus('Skopiowano link. '+(OnlineSync.isConnected()?'Pokój połączony.':'Oczekiwanie na połączenie…'), OnlineSync.isConnected()?'ok':'wait');
   } else {
     OnlineSync.setStatus('Skopiuj poniższy link i wyślij go drugiemu graczowi.', 'wait');
   }
@@ -8626,9 +8499,7 @@ function initFromQuery() {
   }
   if (qRoom) {
     if ($('roomCodeInput')) $('roomCodeInput').value = qRoom;
-    if ($('onlineRoleSelect') && (qRole === 'host' || qRole === 'guest')) {
-      $('onlineRoleSelect').value = qRole;
-    }
+    if ($('onlineRoleSelect')) $('onlineRoleSelect').value = qRole==='host'?'host':'guest';
     setGameModeUI('online');
     connectCurrentOnlineLobby();
   } else if ($('roomCodeInput')) {
@@ -9619,7 +9490,7 @@ const EuroBackNavigation = (() => {
 /* Menu główne: jeden zestaw ustawień, niezależne podstrony, archiwum podsumowań. */
 const MainMenu=(()=>{
  const key='eurogra.matchSummaries.v1',marker='__eurograBack323';
- const pages={home:'mainHome',play:'mainPlay',settings:'mainSettings',stats:'mainStats',exit:'mainExit'};
+ const pages={home:'mainHome',play:'mainPlay',settings:'mainSettings',stats:'mainStats'};
  let current='home',euroId=null,archive=[],storageOK=true,statsHome=null;
  try{const a=JSON.parse(localStorage.getItem(key)||'[]');if(Array.isArray(a))archive=a.filter(r=>r&&typeof r.id==='string'&&Array.isArray(r.people)).slice(0,30);}catch(e){storageOK=false;}
  function uid(){return Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,9);}
@@ -9645,14 +9516,12 @@ const MainMenu=(()=>{
   for(const [k,id] of Object.entries(pages))$(id).classList.toggle('hidden',k!==page);
   $('mainMenuTitle').textContent='EUROGRA 3D';$('mainMenuSub').textContent='CENTRUM GIER PLANSZOWYCH';
   hint();if(page==='play')updateResumeBanner();if(page==='stats')renderStats();
-  if(page==='exit'){$('mainExitWarning').textContent=(activeMatchSession.euroActive||activeMatchSession.ckActive)?'Masz trwającą partię. Zamknięcie aplikacji może spowodować utratę rozgrywki. Podsumowanie EuroGry zostanie zachowane, jeśli pamięć przeglądarki jest dostępna.':'Czy chcesz wyjść z gry?';$('mainExitStatus').textContent='';}
   if(nav){try{const st=history.state||{};if(page!=='home'&&st[marker]!=='section'){history.replaceState({...st,[marker]:'menu'},'');history.pushState({...st,[marker]:'section'},'');}else if(page==='home'&&st[marker]==='section')history.back();}catch(e){}}
   $('setup').scrollTop=0;
  }
  function systemBack(){if($('statsDialog').open){$('statsDialog').close();try{history.pushState({...history.state,[marker]:'section'},'');}catch(e){}return;}if(current!=='home')show('home',false);}
  document.querySelectorAll('[data-menu-page]').forEach(b=>b.onclick=()=>show(b.dataset.menuPage));
  document.querySelectorAll('[data-menu-home]').forEach(b=>b.onclick=()=>show('home'));
- $('mainExitConfirm').onclick=()=>{archiveEuro();$('mainExitStatus').textContent='Jeśli okno nie zostanie zamknięte automatycznie, zamknij kartę lub użyj przycisku systemowego Wstecz.';try{window.close();}catch(e){}};
  // Zawsze wracaj na ekran główny po opuszczeniu rozgrywki, nie na konfigurację.
  let wasHidden=$('setup').classList.contains('hidden');
  new MutationObserver(()=>{const hidden=$('setup').classList.contains('hidden');if(wasHidden&&!hidden){archiveEuro();show('home',false);try{history.replaceState({...history.state,[marker]:'menu'},'');}catch(e){}}wasHidden=hidden;}).observe($('setup'),{attributes:true,attributeFilter:['class']});
