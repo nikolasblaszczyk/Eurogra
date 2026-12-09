@@ -3769,8 +3769,10 @@ img.pawn-gl-canvas { pointer-events:none; user-select:none; -webkit-user-drag:no
         <button type="button" class="btn-mini" id="copyInviteBtn">Kopiuj link</button>
       </div>
       <details id="onlineDiagnostics" style="padding:8px;border:1px solid #587467;border-radius:10px;font-size:12px;min-width:0;">
-        <summary style="cursor:pointer;color:#f5d686;font-weight:800;">Diagnostyka połączenia / serwer TURN</summary>
-        <p style="line-height:1.4;margin:8px 0;">Połączenie bezpośrednie może nie działać między różnymi sieciami. Jeżeli masz własny serwer TURN, wpisz jego dane na obu urządzeniach przed połączeniem. Dane nie są zapisywane ani dodawane do zaproszenia.</p>
+        <summary style="cursor:pointer;color:#f5d686;font-weight:800;">Serwery online i diagnostyka (3.3.0)</summary>
+        <label style="display:grid;gap:5px;margin:9px 0;">Tryb połączenia<select id="onlineRelayMode"><option value="auto">Automatyczny – Open Relay (Metered) + STUN</option><option value="relay">Tylko Open Relay – test sieci LTE / Wi-Fi</option><option value="direct">Bezpośredni – Cloudflare / Google STUN</option><option value="custom">Własny serwer TURN</option></select></label>
+        <button type="button" class="btn-mini" id="onlineRelayTest">TEST SERWERA</button><div id="onlineRelayResult" role="status" style="padding:7px 0;white-space:pre-wrap;overflow-wrap:anywhere;">Test sprawdza uzyskanie adresu relay, nie wymaga drugiego telefonu.</div>
+        <p style="line-height:1.4;margin:8px 0;">Tryb automatyczny próbuje połączenia bezpośredniego i publicznego Open Relay (usługa zewnętrzna, bez gwarancji dostępności). Jeżeli masz własny TURN, wybierz ten tryb i wpisz dane na obu urządzeniach. Dane nie są zapisywane ani dodawane do zaproszenia.</p>
         <div class="online-grid">
           <div class="online-field"><label for="onlineTurnUrl">Adres TURN (opcjonalny)</label><input id="onlineTurnUrl" type="text" placeholder="turns:serwer.example:443?transport=tcp" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
           <div class="online-field"><label for="onlineTurnUser">Użytkownik TURN</label><input id="onlineTurnUser" autocomplete="off" spellcheck="false"></div>
@@ -6600,11 +6602,40 @@ const OnlineSync = (() => {
     diagLines.push(line);diagLines=diagLines.slice(-45);
     if($('onlineDiagLog'))$('onlineDiagLog').textContent=diagLines.join('\n');
   }
-  function peerOptions(){
-    const iceServers=[{urls:['stun:stun.l.google.com:19302','stun:stun1.l.google.com:19302']}];
-    const url=$('onlineTurnUrl').value.trim(),username=$('onlineTurnUser').value.trim(),credential=$('onlineTurnPass').value;
-    if(url&&/^turns?:[^\s]+$/i.test(url)&&username&&credential)iceServers.push({urls:url,username,credential});
-    return {debug:1,config:{iceServers,sdpSemantics:'unified-plan'}};
+  async function peerOptions(){
+    const mode=$('onlineRelayMode').value;
+    const iceServers=[{urls:['stun:stun.cloudflare.com:3478','stun:stun.l.google.com:19302','stun:stun1.l.google.com:19302']}];
+    if(mode==='auto'||mode==='relay'){
+      // Publiczny współdzielony sekret opisany przez Open Relay dla uwierzytelniania coturn REST.
+      // Nie jest to prywatny klucz konta. Dane tymczasowe są generowane lokalnie.
+      const encoder=new TextEncoder();
+      const username=Math.floor(Date.now()/1000+12*3600)+':eurogra-'+crypto.randomUUID();
+      const key=await crypto.subtle.importKey('raw',encoder.encode('openrelayprojectsecret'),{name:'HMAC',hash:'SHA-1'},false,['sign']);
+      const signature=await crypto.subtle.sign('HMAC',key,encoder.encode(username));
+      const credential=btoa(String.fromCharCode(...new Uint8Array(signature)));
+      iceServers.push({urls:['turn:staticauth.openrelay.metered.ca:80?transport=udp','turn:staticauth.openrelay.metered.ca:80?transport=tcp','turn:staticauth.openrelay.metered.ca:443?transport=udp','turn:staticauth.openrelay.metered.ca:443?transport=tcp'],username,credential});
+    }else if(mode==='custom'){
+      const urls=$('onlineTurnUrl').value.trim().split(/[\s,]+/).filter(Boolean),username=$('onlineTurnUser').value.trim(),credential=$('onlineTurnPass').value;
+      if(!urls.length||urls.some(url=>!/^turns?:[^\s]+$/i.test(url))||!username||!credential)throw new Error('Uzupełnij adres, użytkownika i hasło własnego TURN.');
+      iceServers.push({urls,username,credential});
+    }
+    return {debug:1,config:{iceServers,iceTransportPolicy:mode==='relay'?'relay':'all',sdpSemantics:'unified-plan'}};
+  }
+  async function testRelay(){
+    const btn=$('onlineRelayTest'),output=$('onlineRelayResult');btn.disabled=true;output.textContent='Sprawdzanie serwerów…';
+    let pc,timer;const types=new Set(),errors=new Set();
+    try{
+      const options=await peerOptions();pc=new RTCPeerConnection(options.config);pc.createDataChannel('probe');
+      await new Promise((resolve,reject)=>{
+        timer=setTimeout(resolve,15000);
+        pc.onicecandidate=e=>{if(!e.candidate){resolve();return;}const t=e.candidate.type;if(t)types.add(t);output.textContent='Wykryto: '+[...types].join(', ');if(t==='relay')resolve();};
+        pc.onicecandidateerror=e=>{errors.add(String(e.errorCode||'?'));};
+        pc.onicegatheringstatechange=()=>{if(pc.iceGatheringState==='complete')resolve();};
+        pc.createOffer().then(o=>pc.setLocalDescription(o)).catch(reject);
+      });
+      output.textContent=(types.has('relay')?'OK: otrzymano relay — serwer TURN przydzielił adres. Teraz połącz dwa telefony.':$('onlineRelayMode').value==='direct'?'Tryb bezpośredni: '+(types.has('srflx')?'STUN odpowiedział.':'Brak publicznego kandydata STUN.'):'Brak relay — serwer TURN nie przydzielił adresu w czasie testu. Spróbuj własnego TURN.')+'\nKandydaci: '+([...types].join(', ')||'brak')+(errors.size?' | błędy ICE: '+[...errors].join(', '):'');
+    }catch(e){output.textContent='Test nieudany: '+(e.message||'błąd konfiguracji');}
+    finally{clearTimeout(timer);pc?.close();btn.disabled=false;}
   }
   function diagnoseChannel(conn,valid){
     const pc=conn.peerConnection;if(!pc||!pc.addEventListener)return;
@@ -6612,7 +6643,7 @@ const OnlineSync = (() => {
     pc.addEventListener('icecandidate',e=>{if(!valid()||!e.candidate)return;const t=e.candidate.type;if(t&&!types.has(t)){types.add(t);diag('Kandydat ICE: '+t);}});
     pc.addEventListener('iceconnectionstatechange',()=>{if(!valid())return;diag('ICE: '+pc.iceConnectionState);if(pc.iceConnectionState==='failed')diag('Nie udało się zestawić WebRTC. Sprawdź wspólne Wi-Fi lub skonfiguruj działający TURN.');});
     pc.addEventListener('connectionstatechange',()=>{if(valid())diag('WebRTC: '+pc.connectionState);});
-    pc.addEventListener('icecandidateerror',e=>{if(valid())diag('Błąd serwera ICE: '+(e.errorCode||'nieznany'));});
+    pc.addEventListener('icecandidateerror',e=>{if(valid())diag('Błąd serwera ICE: '+(e.errorCode||'nieznany')+' '+String(e.url||'').split('?')[0]);});
   }
   function roomPeerId(){return 'eurogra3d-gh-room-'+roomCode;}
   function clearAttempt(){clearTimeout(attemptTimer);attemptTimer=null;}
@@ -6634,6 +6665,7 @@ const OnlineSync = (() => {
     const params = new URLSearchParams();
     params.set('room', cleanCode);
     params.set('role', 'guest');
+    params.set('relay', $('onlineRelayMode').value);
     if (playerCount) params.set('players', String(playerCount));
     const url = new URL(window.location.href);
     url.search = params.toString();
@@ -6789,7 +6821,7 @@ const OnlineSync = (() => {
       if(role==='guest')joinHost(g,peer);else{connected=true;setStatus(`Pokój ${roomCode} jest otwarty.`, 'ok');}
     },delay);
   }
-  function watchAttempt(g,p){clearAttempt();attemptTimer=setTimeout(()=>{if(!current(g,p))return;scheduleReconnect('Przekroczono czas połączenia.');},18000);}
+  function watchAttempt(g,p){clearAttempt();attemptTimer=setTimeout(()=>{if(!current(g,p))return;scheduleReconnect('Przekroczono czas połączenia.');},30000);}
   function bindDataConn(conn,g,p){
     const valid=()=>current(g,p)&&(role==='host'?guestConns.get(conn.peer)===conn:hostConn===conn);
     diagnoseChannel(conn,valid);
@@ -6812,7 +6844,7 @@ const OnlineSync = (() => {
       c.on('open',()=>{if(!current(g,p)||hostConn!==c)return;lastHostMessage=Date.now();setStatus('Kanał otwarty. Oczekiwanie na przydział miejsca…','wait');send('hello',{role:'guest',playerName:getMyDisplayName(),color:draftPlayers[Math.max(1,myOnlineSlot||1)]?.color||null,pawn:onlinePawnChoice});});
     }catch(e){scheduleReconnect('Nie udało się otworzyć kanału WebRTC.');}
   }
-  function boot(g){
+  async function boot(g){
     if(!enabled||generation!==g)return;
     const previous=peer;peer=null;if(previous){
       const oldGuests=[...guestConns.values()];guestConns.clear();for(const c of oldGuests)try{c.close();}catch(e){}
@@ -6820,7 +6852,7 @@ const OnlineSync = (() => {
       try{previous.destroy();}catch(e){}
     }
     try{
-      const options=peerOptions();diag('Sygnalizacja PeerJS Cloud; TURN: '+(options.config.iceServers.length>1?'skonfigurowany':'brak'));
+      const options=await peerOptions();if(!enabled||generation!==g)return;diag('Sygnalizacja PeerJS Cloud; tryb '+$('onlineRelayMode').value+'; TURN: '+(options.config.iceServers.length>1?'skonfigurowany':'brak'));
       const p=role==='host'?new window.Peer(roomPeerId(),options):new window.Peer(options);peer=p;watchAttempt(g,p);
       p.on('open',id=>{if(!current(g,p))return;clearAttempt();clearTimeout(reconnectTimer);reconnectTimer=null;
         if(role==='host'){connected=true;reconnectAttempts=0;const me=lobbyPeers.get(myClientId);if(me)me.peerId=id;setStatus(`Pokój ${roomCode} otwarty. Wyślij link znajomym.`, 'ok');broadcastLobbyRoster();}
@@ -6841,8 +6873,8 @@ const OnlineSync = (() => {
   }
   function connect(code,chosenRole,cb){
     disconnect();diagLines=[];enabled=true;const g=generation;roomCode=sanitizeCode(code)||generateCode();role=chosenRole==='guest'?'guest':'host';onMessageCb=cb;reconnectAttempts=0;lastHostMessage=Date.now();seenMsgIds.clear();myOnlineSlot=role==='host'?0:1;
-    diag('EuroGra 3.2.9 | '+(role==='host'?'gospodarz':'gość')+' | pokój '+roomCode+' | HTTPS: '+(window.isSecureContext?'tak':'nie'));
-    const url=$('onlineTurnUrl').value.trim();if((url||$('onlineTurnUser').value||$('onlineTurnPass').value)&&(!/^turns?:[^\s]+$/i.test(url)||!$('onlineTurnUser').value.trim()||!$('onlineTurnPass').value)){enabled=false;setStatus('Uzupełnij poprawny adres, użytkownika i hasło TURN albo pozostaw wszystkie trzy pola puste.','err');return roomCode;}
+    diag('EuroGra 3.3.0 | '+(role==='host'?'gospodarz':'gość')+' | pokój '+roomCode+' | HTTPS: '+(window.isSecureContext?'tak':'nie'));
+    if($('onlineRelayMode').value==='custom'&&(!$('onlineTurnUrl').value.trim()||!$('onlineTurnUser').value.trim()||!$('onlineTurnPass').value)){enabled=false;setStatus('Uzupełnij dane własnego TURN.','err');return roomCode;}
     if(role==='host')registerLobbyPeer(myClientId,getMyDisplayName(),'host',null,0,null,onlinePawnChoice);
     renderLobbyRoster();setStatus('Wczytywanie silnika połączeń…','wait');
     if(!window.isSecureContext||typeof RTCPeerConnection!=='function'){enabled=false;setStatus('Otwórz grę przez HTTPS (GitHub Pages) w przeglądarce obsługującej WebRTC.','err');return roomCode;}
@@ -6855,6 +6887,7 @@ const OnlineSync = (() => {
     const old=hostConn;hostConn=null;if(old)try{old.close();}catch(e){}const guests=[...guestConns.values()];guestConns.clear();for(const c of guests)try{c.close();}catch(e){}const p=peer;peer=null;if(p)try{p.destroy();}catch(e){}lobbyPeers.clear();
   }
 
+  $('onlineRelayTest').addEventListener('click',testRelay);
   return {
     sanitizeCode, generateCode, getInviteUrl, setStatus, connect, disconnect, send,
     registerLobbyPeer, renderLobbyRoster, replaceRoster,
@@ -6867,6 +6900,7 @@ const OnlineSync = (() => {
   };
 })();
 
+{const relayMode=new URLSearchParams(location.search).get('relay');if(['auto','relay','direct','custom'].includes(relayMode))$('onlineRelayMode').value=relayMode;}
 let gameMode = 'local'; // 'local' | 'online'
 let myOnlineSlot = 0;
 
