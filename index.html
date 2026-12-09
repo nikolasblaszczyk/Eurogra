@@ -3768,6 +3768,17 @@ img.pawn-gl-canvas { pointer-events:none; user-select:none; -webkit-user-drag:no
         <span id="onlineStatusText">Wybierz gospodarza lub gracza, wpisz kod i kliknij „Połącz pokój”.</span>
         <button type="button" class="btn-mini" id="copyInviteBtn">Kopiuj link</button>
       </div>
+      <details id="onlineDiagnostics" style="padding:8px;border:1px solid #587467;border-radius:10px;font-size:12px;min-width:0;">
+        <summary style="cursor:pointer;color:#f5d686;font-weight:800;">Diagnostyka połączenia / serwer TURN</summary>
+        <p style="line-height:1.4;margin:8px 0;">Połączenie bezpośrednie może nie działać między różnymi sieciami. Jeżeli masz własny serwer TURN, wpisz jego dane na obu urządzeniach przed połączeniem. Dane nie są zapisywane ani dodawane do zaproszenia.</p>
+        <div class="online-grid">
+          <div class="online-field"><label for="onlineTurnUrl">Adres TURN (opcjonalny)</label><input id="onlineTurnUrl" type="text" placeholder="turns:serwer.example:443?transport=tcp" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
+          <div class="online-field"><label for="onlineTurnUser">Użytkownik TURN</label><input id="onlineTurnUser" autocomplete="off" spellcheck="false"></div>
+          <div class="online-field"><label for="onlineTurnPass">Hasło / token TURN</label><input id="onlineTurnPass" type="password" autocomplete="off"></div>
+        </div>
+        <pre id="onlineDiagLog" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:150px;overflow:auto;background:#091912;color:#dae9df;padding:8px;border-radius:6px;user-select:text;-webkit-user-select:text;">Brak prób połączenia.</pre>
+        <button type="button" class="btn-mini" id="onlineDiagCopy">Kopiuj raport połączenia</button>
+      </details>
     </div>
 
     <div class="coming-soon-panel hidden" id="comingSoonPanel">
@@ -6581,11 +6592,28 @@ const OnlineSync = (() => {
   const MAX_RECONNECT_DELAY = 12000;
 
   let generation=0, attemptTimer=null, accepted=false;
-  const PEER_ICE = {host:'0.peerjs.com',port:443,path:'/',secure:true,debug:1,
-    config:{iceServers:[
-      {urls:['stun:stun.l.google.com:19302','stun:stun1.l.google.com:19302']},
-      {urls:['turn:eu-0.turn.peerjs.com:3478','turn:us-0.turn.peerjs.com:3478'],username:'peerjs',credential:'peerjsp'}
-    ],sdpSemantics:'unified-plan'}};
+  // PeerJS zakończył darmową usługę TURN. Nie używamy jej nieaktualnych adresów.
+  let diagLines=[];
+  function diag(msg){
+    const line=new Date().toLocaleTimeString('pl-PL')+' '+msg;
+    if(diagLines.at(-1)?.slice(9)===line.slice(9))return;
+    diagLines.push(line);diagLines=diagLines.slice(-45);
+    if($('onlineDiagLog'))$('onlineDiagLog').textContent=diagLines.join('\n');
+  }
+  function peerOptions(){
+    const iceServers=[{urls:['stun:stun.l.google.com:19302','stun:stun1.l.google.com:19302']}];
+    const url=$('onlineTurnUrl').value.trim(),username=$('onlineTurnUser').value.trim(),credential=$('onlineTurnPass').value;
+    if(url&&/^turns?:[^\s]+$/i.test(url)&&username&&credential)iceServers.push({urls:url,username,credential});
+    return {debug:1,config:{iceServers,sdpSemantics:'unified-plan'}};
+  }
+  function diagnoseChannel(conn,valid){
+    const pc=conn.peerConnection;if(!pc||!pc.addEventListener)return;
+    const types=new Set();
+    pc.addEventListener('icecandidate',e=>{if(!valid()||!e.candidate)return;const t=e.candidate.type;if(t&&!types.has(t)){types.add(t);diag('Kandydat ICE: '+t);}});
+    pc.addEventListener('iceconnectionstatechange',()=>{if(!valid())return;diag('ICE: '+pc.iceConnectionState);if(pc.iceConnectionState==='failed')diag('Nie udało się zestawić WebRTC. Sprawdź wspólne Wi-Fi lub skonfiguruj działający TURN.');});
+    pc.addEventListener('connectionstatechange',()=>{if(valid())diag('WebRTC: '+pc.connectionState);});
+    pc.addEventListener('icecandidateerror',e=>{if(valid())diag('Błąd serwera ICE: '+(e.errorCode||'nieznany'));});
+  }
   function roomPeerId(){return 'eurogra3d-gh-room-'+roomCode;}
   function clearAttempt(){clearTimeout(attemptTimer);attemptTimer=null;}
   function current(g,p){return enabled&&generation===g&&peer===p;}
@@ -6618,6 +6646,7 @@ const OnlineSync = (() => {
     const txt = $('onlineStatusText');
     if (dot) dot.className = 'net-dot ' + state;
     if (txt) txt.textContent = msg;
+    diag(msg);
   }
 
   function getMyDisplayName() {
@@ -6763,6 +6792,7 @@ const OnlineSync = (() => {
   function watchAttempt(g,p){clearAttempt();attemptTimer=setTimeout(()=>{if(!current(g,p))return;scheduleReconnect('Przekroczono czas połączenia.');},18000);}
   function bindDataConn(conn,g,p){
     const valid=()=>current(g,p)&&(role==='host'?guestConns.get(conn.peer)===conn:hostConn===conn);
+    diagnoseChannel(conn,valid);
     conn.on('data',data=>{if(!valid()||!data||typeof data!=='object')return;
       // Host only accepts gameplay from a registered guest; identity comes from the channel.
       if(role==='host'&&data.type!=='hello'&&data.type!=='ping'&&!Array.from(lobbyPeers.values()).some(v=>v.peerId===conn.peer&&v.clientId===data.sender))return;
@@ -6772,7 +6802,7 @@ const OnlineSync = (() => {
     const lost=()=>{if(!valid())return;if(role==='guest'){scheduleReconnect('Utracono połączenie z gospodarzem.');return;}
       guestConns.delete(conn.peer);for(const [cid,info] of lobbyPeers.entries())if(info.peerId===conn.peer&&cid!==myClientId)lobbyPeers.delete(cid);
       broadcastLobbyRoster();setStatus(`Gracz rozłączył się z pokoju ${roomCode}.`,'wait');};
-    conn.on('close',lost);conn.on('error',lost);
+    conn.on('close',lost);conn.on('error',err=>{if(valid())diag('Błąd kanału: '+(err?.type||'WebRTC'));lost();});
   }
   function joinHost(g,p){
     if(!current(g,p))return;
@@ -6784,9 +6814,14 @@ const OnlineSync = (() => {
   }
   function boot(g){
     if(!enabled||generation!==g)return;
-    const previous=peer;peer=null;if(previous)try{previous.destroy();}catch(e){}
+    const previous=peer;peer=null;if(previous){
+      const oldGuests=[...guestConns.values()];guestConns.clear();for(const c of oldGuests)try{c.close();}catch(e){}
+      if(role==='host')for(const [id] of lobbyPeers)if(id!==myClientId)lobbyPeers.delete(id);
+      try{previous.destroy();}catch(e){}
+    }
     try{
-      const p=role==='host'?new window.Peer(roomPeerId(),PEER_ICE):new window.Peer(PEER_ICE);peer=p;watchAttempt(g,p);
+      const options=peerOptions();diag('Sygnalizacja PeerJS Cloud; TURN: '+(options.config.iceServers.length>1?'skonfigurowany':'brak'));
+      const p=role==='host'?new window.Peer(roomPeerId(),options):new window.Peer(options);peer=p;watchAttempt(g,p);
       p.on('open',id=>{if(!current(g,p))return;clearAttempt();clearTimeout(reconnectTimer);reconnectTimer=null;
         if(role==='host'){connected=true;reconnectAttempts=0;const me=lobbyPeers.get(myClientId);if(me)me.peerId=id;setStatus(`Pokój ${roomCode} otwarty. Wyślij link znajomym.`, 'ok');broadcastLobbyRoster();}
         else joinHost(g,p);
@@ -6805,7 +6840,9 @@ const OnlineSync = (() => {
     }catch(e){scheduleReconnect('Nie można uruchomić PeerJS.');}
   }
   function connect(code,chosenRole,cb){
-    disconnect();enabled=true;const g=generation;roomCode=sanitizeCode(code)||generateCode();role=chosenRole==='guest'?'guest':'host';onMessageCb=cb;reconnectAttempts=0;lastHostMessage=Date.now();seenMsgIds.clear();myOnlineSlot=role==='host'?0:1;
+    disconnect();diagLines=[];enabled=true;const g=generation;roomCode=sanitizeCode(code)||generateCode();role=chosenRole==='guest'?'guest':'host';onMessageCb=cb;reconnectAttempts=0;lastHostMessage=Date.now();seenMsgIds.clear();myOnlineSlot=role==='host'?0:1;
+    diag('EuroGra 3.2.9 | '+(role==='host'?'gospodarz':'gość')+' | pokój '+roomCode+' | HTTPS: '+(window.isSecureContext?'tak':'nie'));
+    const url=$('onlineTurnUrl').value.trim();if((url||$('onlineTurnUser').value||$('onlineTurnPass').value)&&(!/^turns?:[^\s]+$/i.test(url)||!$('onlineTurnUser').value.trim()||!$('onlineTurnPass').value)){enabled=false;setStatus('Uzupełnij poprawny adres, użytkownika i hasło TURN albo pozostaw wszystkie trzy pola puste.','err');return roomCode;}
     if(role==='host')registerLobbyPeer(myClientId,getMyDisplayName(),'host',null,0,null,onlinePawnChoice);
     renderLobbyRoster();setStatus('Wczytywanie silnika połączeń…','wait');
     if(!window.isSecureContext||typeof RTCPeerConnection!=='function'){enabled=false;setStatus('Otwórz grę przez HTTPS (GitHub Pages) w przeglądarce obsługującej WebRTC.','err');return roomCode;}
@@ -8350,6 +8387,7 @@ $('modeOnlineBtn').onclick = () => {
   OnlineSync.setStatus('Wybierz rolę, wpisz kod pokoju i kliknij Połącz pokój.','wait');
 };
 $('genRoomBtn').onclick = () => {
+  $('onlineRoleSelect').value='host';
   $('roomCodeInput').value = OnlineSync.generateCode();
   connectCurrentOnlineLobby();
 };
@@ -8464,14 +8502,15 @@ async function copyInviteLinkFromCode() {
   const link = OnlineSync.getInviteUrl(code, countVal);
   const copied = await copyTextToClipboard(link);
   if (copied) {
-    OnlineSync.setStatus('Skopiowano link. '+(OnlineSync.isConnected()?'Pokój połączony.':'Oczekiwanie na połączenie…'), OnlineSync.isConnected()?'ok':'wait');
+    $('copyInviteBtn').textContent='Skopiowano link';
   } else {
-    OnlineSync.setStatus('Skopiuj poniższy link i wyślij go drugiemu graczowi.', 'wait');
+    $('copyInviteBtn').textContent='Kopiuj link';
   }
   showLinkCopyFallback(link);
 }
 
 $('copyInviteBtn').onclick = copyInviteLinkFromCode;
+$('onlineDiagCopy').onclick=async()=>{const report=$('onlineDiagLog').textContent;if(await copyTextToClipboard(report)){$('onlineDiagCopy').textContent='Skopiowano raport';}else{prompt('Skopiuj raport połączenia:',report);}};
 if ($('copyRoomHudBtn')) {
   $('copyRoomHudBtn').onclick = async () => {
     const code = OnlineSync.getRoomCode() || OnlineSync.sanitizeCode($('roomCodeInput')?.value);
